@@ -1,3 +1,0 @@
-epoch,train_loss,stick_mae,trig_mae,btn_f1,base_stick_mae,base_trig_mae,base_btn_f1
-1,1.1768,0.64409,0.14664,0.0754,0.34729,0.08452,0.0000
-2,0.9890,0.68036,0.08057,0.0755,0.34729,0.08452,0.0000
