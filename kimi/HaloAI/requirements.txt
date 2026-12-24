@@ -1,0 +1,8 @@
+numpy>=1.26
+pandas>=2.1
+pyarrow>=14
+Pillow>=10
+torch>=2.2
+dxcam>=0.0.5; sys_platform == "win32"
+opencv-python>=4.8; sys_platform == "win32"
+vgamepad>=0.1.0; sys_platform == "win32"
