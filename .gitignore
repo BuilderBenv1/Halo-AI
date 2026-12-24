@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/
+*.pt
+*.parquet
+*.mp4
+*.bin
+*.log
+*.png

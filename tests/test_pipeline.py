@@ -99,7 +99,7 @@ class SamplerTests(unittest.TestCase):
             self.assertEqual(set(df["match_id"]), {"match-b"})
             self.assertTrue((df["playlist_name"] == "B").all())
 
-    def test_non_overlapping_labels_do_not_create_unlabelled_samples(self):
+    def test_non_overlapping_labels_fall_back_to_unclipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             anchor = 1_700_000_000_000_000_000
@@ -110,8 +110,11 @@ class SamplerTests(unittest.TestCase):
                  "--matches", str(matches), "--dataset", str(root / "dataset")],
                 capture_output=True, text=True,
             )
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("no armed windows overlap", result.stdout)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("sampling unclipped", result.stdout)
+            df = pd.read_parquet(root / "dataset" / "session.parquet")
+            self.assertGreater(len(df), 0)
+            self.assertEqual(set(df["match_id"]), {"match-a"})
 
 
 class JoinTests(unittest.TestCase):
@@ -222,10 +225,10 @@ class TrainingTests(unittest.TestCase):
 
 class RecorderTests(unittest.TestCase):
     def test_documented_hotkeys(self):
-        self.assertIn(0x76, ARM_KEYS)   # F7
-        self.assertIn(0x77, MARK_KEYS)  # F8
+        self.assertIn(0x77, ARM_KEYS)   # F8
+        self.assertIn(0x76, MARK_KEYS)  # F7
         self.assertIn(0x78, QUIT_KEYS)  # F9
-        self.assertNotIn(0x77, ARM_KEYS)
+        self.assertNotIn(0x76, ARM_KEYS)
 
 
 if __name__ == "__main__":
