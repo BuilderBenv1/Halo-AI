@@ -35,7 +35,7 @@ def linked_sessions(root: str) -> set[str]:
 def run(script: str, *args: str) -> int:
     print(f"$ {script} {' '.join(args)}".rstrip())
     r = subprocess.run([PY, os.path.join(HERE, script), *args],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, cwd=HERE)
     if r.stdout.strip():
         print(r.stdout.strip())
     if r.stderr.strip():
@@ -49,6 +49,8 @@ def main() -> int:
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--hz", type=float, default=10.0)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--all", action="store_true",
+                    help="re-sample every linked session, not only newly linked ones")
     args = ap.parse_args()
 
     root = os.path.abspath(args.root)
@@ -70,19 +72,22 @@ def main() -> int:
         print("dry run: nothing written, nothing re-sampled")
         return 0
 
-    new = sorted(linked_sessions(root) - before)
+    after = linked_sessions(root)
+    new = sorted(after if args.all else after - before)
     if not new:
-        print("no new links — nothing to re-sample")
+        print("no sessions to re-sample")
         return 0
 
-    print(f"re-sampling {len(new)} newly linked session(s)")
+    print(f"re-sampling {len(new)} session(s)")
+    failed = False
     for name in new:
         sess = os.path.join(root, name)
         if not os.path.exists(os.path.join(sess, "frames.parquet")):
             print(f"  {name}: no frames.parquet — skipped")
             continue
-        run("sampler.py", sess, "--hz", str(args.hz), "--dataset", dataset)
-    return 0
+        if run("sampler.py", sess, "--hz", str(args.hz), "--dataset", dataset) != 0:
+            failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

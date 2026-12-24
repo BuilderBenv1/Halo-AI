@@ -19,9 +19,12 @@ the difference between ~12 fps and ~80 fps at 4K. "1080" keeps the centre
 quarter of the screen and loses the HUD edges; "full" keeps everything.
 
 Hotkeys, whichever mode the F-row is in:
-  F7 or Volume Up      arm / disarm
-  F8 or Volume Down    match marker
-  F9 or Next Track     quit
+  F8 or Volume Up      arm / disarm
+  F7 or Volume Down    match marker
+  F9, F10 or Next      quit
+
+F8 and F7 are chosen so the media-mode codes (Volume Up, Volume Down) fall on
+the same action as the function-mode codes.
 """
 import argparse, ctypes, json, os, re, shutil, struct, subprocess, sys, threading, time
 from ctypes import wintypes
@@ -49,9 +52,9 @@ PAD = struct.Struct("<QBHHhhhhBB")      # t_ns, kind, packet, buttons, lx, ly, r
 K_MARK, K_MOUSE, K_KEY, K_FG, K_STATE = 0, 1, 2, 3, 4
 K_PAD, K_PADSTATE, K_FRAME = 5, 6, 7
 
-ARM_KEYS = {0x76: "F7", 0x77: "F8", 0xB1: "prev", 0xAF: "vol+"}
-MARK_KEYS = {0x78: "F9", 0xAE: "vol-"}
-QUIT_KEYS = {0x79: "F10", 0xB0: "next"}
+ARM_KEYS = {0x77: "F8", 0xAF: "vol+"}
+MARK_KEYS = {0x76: "F7", 0xAE: "vol-"}
+QUIT_KEYS = {0x78: "F9", 0x79: "F10", 0xB0: "next"}
 
 HALO = "halo infinite"
 AUTO_DISARM_S = 90
@@ -154,15 +157,6 @@ def load_xinput():
     return None
 
 
-def ffmpeg_has(kind, name):
-    try:
-        p = subprocess.run(["ffmpeg", "-hide_banner", "-h", f"{kind}={name}"],
-                           capture_output=True, text=True, timeout=15)
-    except Exception:
-        return False
-    return "Unknown" not in (p.stdout + p.stderr)
-
-
 def foreground_title():
     h = user32.GetForegroundWindow()
     n = user32.GetWindowTextLengthW(h)
@@ -217,6 +211,8 @@ class Recorder:
         self._proc = WNDPROC(self._wndproc)
         self.raw_errors = 0
         self.pad_errors = 0
+        self.process_lock = threading.Lock()
+        self.keys_down = set()
 
         self.armed = False
         self.running = True
@@ -307,6 +303,8 @@ class Recorder:
             self.pad_records += 1
 
     def _frame(self, arr):
+        if arr is None:
+            return
         self._rec(K_FRAME, self.frame_index)
         try:
             self.ff.stdin.write(arr.tobytes())
@@ -345,12 +343,18 @@ class Recorder:
         elif hdr.dwType == RIM_TYPEKEYBOARD and size.value >= HDR + ctypes.sizeof(RAWKEYBOARD):
             k = RAWKEYBOARD.from_buffer_copy(buf, HDR)
             vk = k.VKey
-            down = not (k.Flags & RI_KEY_BREAK)
-            if self.debug_keys and down:
-                print(f"[key 0x{vk:02x}]")
-            if down and (vk in ARM_KEYS or vk in MARK_KEYS or vk in QUIT_KEYS):
-                self.hotkey(vk)
-                return
+            if k.Flags & RI_KEY_BREAK:
+                self.keys_down.discard(vk)
+            else:
+                repeat = vk in self.keys_down
+                self.keys_down.add(vk)
+                if self.debug_keys:
+                    print(f"[key 0x{vk:02x}{' repeat' if repeat else ''}]")
+                if repeat:
+                    return
+                if vk in ARM_KEYS or vk in MARK_KEYS or vk in QUIT_KEYS:
+                    self.hotkey(vk)
+                    return
             if not self.armed:
                 return
             self._rec(K_KEY, 0, 0, vk, k.Flags)
@@ -372,23 +376,28 @@ class Recorder:
 
     def process(self):
         """Convert and sample what was just captured. Runs off the hot path."""
-        if not self.frames:
-            print("[pipeline] nothing captured, skipping")
-            return
-        try:
-            with self.lock:
-                self.f.flush()
-                self.pf.flush()
-        except ValueError:
-            pass
-        for script, args in (
-                ("convert.py", [self.bin_path]),
-                ("sampler.py", [self.dir, "--hz", "10", "--dataset", self.dataset])):
-            print(f"[pipeline] {script}")
-            r = subprocess.run([sys.executable, os.path.join(HERE, script), *args],
-                               capture_output=True, text=True)
-            for line in (r.stdout + r.stderr).strip().splitlines()[:14]:
-                print(f"[pipeline] {line}")
+        with self.process_lock:
+            if not self.frames:
+                print("[pipeline] nothing captured, skipping")
+                return
+            try:
+                with self.lock:
+                    self.f.flush()
+                    self.pf.flush()
+            except ValueError:
+                pass
+            for script, args in (
+                    ("convert.py", [self.bin_path]),
+                    ("sampler.py", [self.dir, "--hz", "10", "--dataset", self.dataset])):
+                print(f"[pipeline] {script}")
+                r = subprocess.run([sys.executable, os.path.join(HERE, script), *args],
+                                   capture_output=True, text=True)
+                for line in (r.stdout + r.stderr).strip().splitlines()[:14]:
+                    print(f"[pipeline] {line}")
+                if r.returncode:
+                    print(f"[pipeline] {script} failed with exit code {r.returncode}; "
+                          "stopping this pass")
+                    break
 
     def pad_loop(self):
         if self.xinput is None:
@@ -591,6 +600,9 @@ def main():
     a = ap.parse_args()
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg not on PATH")
+    if a.engine == "ddagrab":
+        sys.exit("ddagrab cannot currently log per-frame capture times; "
+                 "use --engine dxcam so frames and controller samples stay aligned")
 
     global CAPTURE
     CAPTURE = a.capture
@@ -607,14 +619,14 @@ def main():
 
     print(f"recording to {r.dir} @ {r.fps}fps capture {r.cap_w}x{r.cap_h} -> "
           f"{a.height}p, pad @ {r.pad_hz}Hz, engine={a.engine}")
-    print("F7/vol+ arm   F8/vol- mark   F9/next quit")
+    print("F8/vol+ arm   F7/vol- mark   F9/next quit")
     try:
         r.capture_loop()
     except KeyboardInterrupt:
         pass
     finally:
         r.running = False
-        ctypes.windll.winmm.timeBeginPeriod(1)
+        ctypes.windll.winmm.timeEndPeriod(1)
         r.close()
 
 

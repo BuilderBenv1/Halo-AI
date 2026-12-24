@@ -71,7 +71,7 @@ def run_fold(full, train_idx, val_idx, args, device, run_dir, tag):
     dl_kw = dict(batch_size=args.batch, num_workers=args.workers,
                  pin_memory=(device == "cuda"), persistent_workers=args.workers > 0)
     train_dl = DataLoader(Subset(full, train_idx.tolist()), shuffle=True,
-                          drop_last=True, **dl_kw)
+                          drop_last=False, **dl_kw)
     val_dl = DataLoader(Subset(full, val_idx.tolist()), shuffle=False, **dl_kw)
 
     sticks, triggers, buttons = full.actions()
@@ -91,6 +91,9 @@ def run_fold(full, train_idx, val_idx, args, device, run_dir, tag):
                                 "stick_r", "zero_r", "trig_mae", "btn_f1"])
 
     last = {}
+    best_stick = float("inf")
+    best_epoch = 0
+    best_path = os.path.join(run_dir, f"fold_{tag}.pt")
     for epoch in range(1, args.epochs + 1):
         model.train()
         running = run_s = run_t = run_b = 0.0
@@ -122,9 +125,20 @@ def run_fold(full, train_idx, val_idx, args, device, run_dir, tag):
                                     f"{run_t / nb:.4f}", f"{run_b / nb:.4f}",
                                     f"{last['stick_mae_r']:.5f}", f"{last['zero_r']:.5f}",
                                     f"{last['trig_mae']:.5f}", f"{last['btn_f1']:.4f}"])
+        if last["stick_mae_r"] < best_stick:
+            best_stick = last["stick_mae_r"]
+            best_epoch = epoch
+            torch.save({"model": model.state_dict(), "args": vars(args),
+                        "validation": last, "epoch": epoch}, best_path)
 
-    torch.save({"model": model.state_dict(), "args": vars(args)},
-               os.path.join(run_dir, f"fold_{tag}.pt"))
+    torch.save({"model": model.state_dict(), "args": vars(args),
+                "validation": last, "epoch": args.epochs},
+               os.path.join(run_dir, f"last_{tag}.pt"))
+    if not os.path.exists(best_path):
+        torch.save({"model": model.state_dict(), "args": vars(args)}, best_path)
+    print(f"  {tag} best R {best_stick:.3f} at epoch {best_epoch} "
+          f"(zero {last['zero_r']:.3f}, "
+          f"{'beats' if best_stick < last['zero_r'] else 'LOSES TO'} zero)")
     return last
 
 
@@ -154,17 +168,18 @@ def main() -> int:
                        aim_only=args.aim_only)
     if args.limit:
         full.df = full.df.iloc[: args.limit].reset_index(drop=True)
-    full.df["match_id"] = (full.df["match_id"].astype("string")
-                           .fillna("unlinked").astype(str))
 
-    matches = sorted(full.df["match_id"].unique())
+    matches = sorted(full.df["match_id"].dropna().astype(str).unique())
+    if len(matches) < 2 and not args.all:
+        raise SystemExit("need samples from at least two matches for a holdout; "
+                         "record more data or use --all for a final training-only model")
     run_dir = os.path.join(args.out, time.strftime("%Y%m%d_%H%M%S"))
     os.makedirs(run_dir, exist_ok=True)
 
     folds = matches if args.cv and not args.all else [None]
     results = []
     for fold in folds:
-        ids = full.df["match_id"]
+        ids = full.df["match_id"].astype(str)
         if fold is None:
             n_val = max(1, int(round(len(matches) * 0.15)))
             val_m = set(matches[:n_val])

@@ -1,4 +1,4 @@
-"""Write session labels into meta.json.
+r"""Write session labels into meta.json.
 
   python label.py D:\halo_data\2026-12-19_140000 --map "Live Fire" --mode "Ranked Arena" --result win
 """

@@ -44,6 +44,7 @@ def main() -> int:
         print("no sessions with frames.mp4 and frames.parquet")
         return 1
 
+    failures = 0
     for name in sessions:
         sess = os.path.join(root, name)
         dest = os.path.join(out_root, name)
@@ -69,6 +70,7 @@ def main() -> int:
         got = count_jpgs(dest)
 
         if r.returncode != 0 or got != want:
+            failures += 1
             print(f"FAIL  {name}  wanted {want}, got {got}")
             if r.stderr.strip():
                 print("      " + r.stderr.strip().splitlines()[-1][:200])
@@ -82,7 +84,7 @@ def main() -> int:
         for dp, _, fs in os.walk(out_root) for f in fs
     )
     print(f"cache total: {total / 1e9:.2f} GB in {out_root}")
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

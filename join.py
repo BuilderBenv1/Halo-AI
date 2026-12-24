@@ -32,7 +32,7 @@ for name in sorted(os.listdir(a.root)):
 if not sessions:
     sys.exit(f"no sessions under {a.root}")
 
-linked = skipped = ambiguous = 0
+linked = skipped = 0
 for d, p in sessions:
     meta = json.load(open(p))
     if meta.get("match_id"):
@@ -58,22 +58,22 @@ for d, p in sessions:
         continue
 
     ov = overlap[cand.index].sort_values(ascending=False)
-    if len(ov) > 1 and (ov.iloc[0] - ov.iloc[1]) < MIN_OVERLAP_S:
-        print(f"AMBIG {os.path.basename(d)}  {ov.iloc[0]:.0f}s vs "
-              f"{ov.iloc[1]:.0f}s — leaving unlinked")
-        ambiguous += 1
-        continue
-
+    # A session may span several matches. Keep the strongest match as the
+    # session's primary label and retain every candidate for reconciliation;
+    # sampler.py assigns exact per-sample labels from their wall-clock times.
     best = ov.index[0]
     r = m.loc[best]
+    extra = f"  (+{len(ov) - 1} more match(es))" if len(ov) > 1 else ""
     print(f"link  {os.path.basename(d)}  {r.match_id}  {r.playlist_name} / "
-          f"{r.map_name} / {r.outcome_label}  overlap={ov.iloc[0]:.0f}s")
+          f"{r.map_name} / {r.outcome_label}  overlap={ov.iloc[0]:.0f}s{extra}")
     if not a.dry_run:
-        meta.update(match_id=r.match_id, map=r.map_name, mode=r.playlist_name,
+        match_ids = [str(m.loc[i, "match_id"]) for i in ov.index]
+        meta.update(match_id=r.match_id, match_ids=match_ids,
+                    map=r.map_name, mode=r.playlist_name,
                     result=r.outcome_label, overlap_s=float(ov.iloc[0]),
                     joined_utc=pd.Timestamp.now(tz="UTC").isoformat())
         json.dump(meta, open(p, "w"), indent=2)
     linked += 1
 
-print(f"\nlinked {linked}  ambiguous {ambiguous}  skipped {skipped}"
+print(f"\nlinked {linked}  skipped {skipped}"
       + ("  (dry run, nothing written)" if a.dry_run else ""))

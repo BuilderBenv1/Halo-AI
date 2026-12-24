@@ -89,8 +89,10 @@ class HaloSamples(Dataset):
         path = self.frame_path(i)
         if not os.path.exists(path):
             raise SystemExit(f"missing frame {path} — run extract.py")
-        img = Image.open(path).convert("RGB").resize((self.w, self.h), Image.BILINEAR)
-        return torch.from_numpy(np.asarray(img, dtype=np.float32) / 255.0).permute(2, 0, 1)
+        with Image.open(path) as src:
+            img = src.convert("RGB").resize((self.w, self.h), Image.Resampling.BILINEAR)
+            arr = np.asarray(img, dtype=np.float32).copy()
+        return torch.from_numpy(arr / 255.0).permute(2, 0, 1)
 
     def __getitem__(self, i: int):
         row = self.df.iloc[i]

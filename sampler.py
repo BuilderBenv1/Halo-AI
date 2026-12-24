@@ -2,7 +2,9 @@
 """Assemble (observation, action, label) samples from a converted session.
 
 Frames are clipped to the real match window from matches.csv, so menus and
-scoreboards never become samples. Columns are extracted to numpy arrays up
+scoreboards never become samples. A session with no overlapping match is
+sampled unclipped instead of failing, so the recorder's pipeline still works
+before the match has been linked. Columns are extracted to numpy arrays up
 front, so pandas Series-method names cannot shadow a column.
 """
 from __future__ import annotations
@@ -172,29 +174,39 @@ def main() -> int:
     labels = load_labels(args.matches)
     lab = labels.get(str(match_id), {}) if match_id else {}
 
+    # Attach labels per sampling window, not per session: one recorder session
+    # can contain several matches. t_ns is already relative to the session
+    # start, so started_epoch_ns is the complete wall-clock offset.
     anchor = meta.get("started_epoch_ns")
-    if not args.no_clip and anchor and lab.get("start_ns") and lab.get("end_ns"):
-        # t_ns is perf_counter; shift the wall-clock match window into that base.
-        offset = int(anchor) - int(min(ft[0], pt[0]))
-        m_lo, m_hi = lab["start_ns"] - offset, lab["end_ns"] - offset
-        clipped = []
-        for a, b in windows:
-            a2, b2 = max(a, m_lo), min(b, m_hi)
-            if b2 > a2:
-                clipped.append((a2, b2))
-        if clipped:
-            print(f"clipped to match window: {(m_hi - m_lo) / 1e9:.0f}s "
-                  f"(offset {offset / 1e9:.1f}s)")
-            windows = clipped
+    timed_windows = []
+    if not args.no_clip and anchor and labels:
+        seen = set()
+        for mid, rec in labels.items():
+            if not rec.get("start_ns") or not rec.get("end_ns"):
+                continue
+            m_lo, m_hi = rec["start_ns"] - int(anchor), rec["end_ns"] - int(anchor)
+            for a, b in windows:
+                a2, b2 = max(a, m_lo), min(b, m_hi)
+                if b2 > a2 and (a2, b2) not in seen:
+                    seen.add((a2, b2))
+                    timed_windows.append((a2, b2, str(mid), rec))
+        if timed_windows:
+            timed_windows.sort(key=lambda w: w[0])
+            print(f"clipped to {len({w[2] for w in timed_windows})} match window(s)")
         else:
-            print("armed windows do not fall inside the match — keeping them whole")
+            print("no armed window overlaps a match — sampling unclipped; "
+                  "run sync.py once the match is in the database")
+    if not timed_windows:
+        mid = str(match_id) if match_id else None
+        timed_windows = [(a, b, mid, lab) for a, b in windows]
 
     step = int(1e9 / args.hz) if args.hz > 0 else 100_000_000
     max_frame_age = args.max_frame_age_ms * 1e6
     max_pad_age = args.max_pad_age_ms * 1e6
 
     rows: list[tuple] = []
-    for w0, w1 in windows:
+    row_labels: list[tuple[str | None, dict]] = []
+    for w0, w1, window_match_id, window_label in timed_windows:
         for t in range(w0, w1, step):
             j = int(np.searchsorted(ft, t, side="right")) - 1
             if j < 0 or (t - ft[j]) > max_frame_age:
@@ -211,6 +223,7 @@ def main() -> int:
                 int(p_lx[k]), int(p_ly[k]), int(p_rx[k]), int(p_ry[k]),
                 int(p_lt[k]), int(p_rt[k]), int(p_bt[k]),
             ))
+            row_labels.append((window_match_id, window_label))
 
     if not rows:
         print("no samples — check armed windows, frame age and pad age limits")
@@ -219,7 +232,7 @@ def main() -> int:
     cols = ["sample_t_ns", "frame_index", "frame_t_ns", "frame_age_ms",
             "pad_t_ns", "pad_age_ms", "lx", "ly", "rx", "ry", "lt", "rt", "buttons"]
     df = pd.DataFrame(rows, columns=cols)
-    df["match_id"] = str(match_id) if match_id else None
+    df["match_id"] = [mid for mid, _ in row_labels]
 
     for bit, name in BUTTON_BITS.items():
         df[name] = ((df["buttons"] & bit) != 0).astype("int8")
@@ -228,17 +241,22 @@ def main() -> int:
         idle = ((df["lx"] == 0) & (df["ly"] == 0) & (df["rx"] == 0) & (df["ry"] == 0)
                 & (df["lt"] == 0) & (df["rt"] == 0) & (df["buttons"] == 0))
         print(f"dropped idle: {int(idle.sum())} of {len(df)}")
+        keep = (~idle).tolist()
+        row_labels = [pair for pair, keep_row in zip(row_labels, keep) if keep_row]
         df = df[~idle].reset_index(drop=True)
+        if df.empty:
+            print("no samples left after dropping idle rows")
+            return 2
 
     for c in LABEL_COLS:
-        df[c] = lab.get(c)
+        df[c] = [rec.get(c) for _, rec in row_labels]
 
     df = df.sort_values("sample_t_ns", kind="stable").reset_index(drop=True)
 
     out_p = os.path.join(sess, "samples.parquet")
     df.to_parquet(out_p, index=False)
 
-    print(f"samples: {len(df)} at {args.hz:g} Hz over {len(windows)} window(s)")
+    print(f"samples: {len(df)} at {args.hz:g} Hz over {len(timed_windows)} window(s)")
     print(f"mean frame age: {df['frame_age_ms'].mean():.1f} ms  max: {df['frame_age_ms'].max():.1f} ms")
     print(f"mean pad age:   {df['pad_age_ms'].mean():.2f} ms  max: {df['pad_age_ms'].max():.2f} ms")
     if "outcome_label" in df.columns:

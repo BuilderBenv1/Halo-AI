@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive Halo from a trained checkpoint with a virtual Xbox pad.
 
-F8/F7 toggle driving, F9/F10/ESC quit. --dry-run prints predictions.
+F8 toggles driving, F9/F10/ESC quit. --dry-run prints predictions.
 """
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ BUTTONS = ["dup", "ddown", "dleft", "dright", "start", "back",
 MEAN = torch.tensor([0.45, 0.45, 0.45]).view(3, 1, 1)
 STD = torch.tensor([0.225, 0.225, 0.225]).view(3, 1, 1)
 
-ARM_KEYS = (0x77, 0x76, 0xAF, 0xAE)                      # F8, F7, vol +, vol -
-QUIT_KEYS = (0x78, 0x79, 0x1B, 0xAD, 0xB3, 0xB0, 0xB1)   # F9, F10, ESC, mute, play, prev, next
+ARM_KEYS = (0x77, 0xAF)                      # F8, vol +
+QUIT_KEYS = (0x78, 0x79, 0x1B, 0xB0)         # F9, F10, ESC, next
 
 
 def down(vk: int) -> bool:
@@ -67,7 +67,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("checkpoint")
     ap.add_argument("--hz", type=float, default=10.0)
-    ap.add_argument("--stack", type=int, default=4)
+    ap.add_argument("--stack", type=int, default=None,
+                    help="override checkpoint frame-stack size (normally automatic)")
     ap.add_argument("--size", type=int, nargs=2, default=[180, 320])
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--dump-frame", default=None)
@@ -75,18 +76,26 @@ def main() -> int:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     ckpt = torch.load(args.checkpoint, map_location=device)
-    model = HaloNet(in_ch=3 * args.stack).to(device)
+    stack = args.stack if args.stack is not None else int(ckpt.get("args", {}).get("stack", 4))
+    if stack < 1:
+        ap.error("--stack must be at least 1")
+    model = HaloNet(in_ch=3 * stack).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()
-    print(f"loaded {os.path.basename(args.checkpoint)} on {device}")
+    val = ckpt.get("validation") or {}
+    print(f"loaded {os.path.basename(args.checkpoint)} on {device}, stack={stack}")
+    if val:
+        print(f"  epoch {ckpt.get('epoch')}  R {val.get('stick_mae_r', float('nan')):.3f} "
+              f"(zero {val.get('zero_r', float('nan')):.3f})  "
+              f"btn_f1 {val.get('btn_f1', float('nan')):.3f}")
     print("F8 toggle  F9/F10/ESC quit")
 
     pad, mapping = (None, {}) if args.dry_run else build_pad()
     cam = dxcam.create(output_idx=0)
     h, w = args.size
-    mean = MEAN.repeat(args.stack, 1, 1)
-    std = STD.repeat(args.stack, 1, 1)
-    hist = collections.deque(maxlen=args.stack)
+    mean = MEAN.repeat(stack, 1, 1)
+    std = STD.repeat(stack, 1, 1)
+    hist = collections.deque(maxlen=stack)
 
     dump_dir = args.dump_frame
     if dump_dir:
@@ -101,7 +110,7 @@ def main() -> int:
 
     def push(frame):
         nonlocal saved
-        img = Image.fromarray(frame).resize((w, h), Image.BILINEAR)
+        img = Image.fromarray(frame).resize((w, h), Image.Resampling.BILINEAR)
         if dump_dir and saved < 300:
             img.save(os.path.join(dump_dir, f"{saved:06d}.png"))
             saved += 1
@@ -149,7 +158,7 @@ def main() -> int:
                 push(frame)
             if not hist:
                 continue
-            while len(hist) < args.stack:
+            while len(hist) < stack:
                 hist.appendleft(hist[0])
 
             x = torch.cat(list(hist), dim=0).unsqueeze(0)
